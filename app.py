@@ -1,4 +1,4 @@
-import io
+iimport io
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -16,8 +16,14 @@ def build_two_cables_2d_mesh(
     n_seg_left: int,
     n_seg_right: int,
     slack_ratio: float = 1.0,
+    left_fix_x: bool = True,
+    left_fix_z: bool = True,
+    right_fix_x: bool = True,
+    right_fix_z: bool = True,
+    mid_fix_x: bool = False,
+    mid_fix_z: bool = False,
 ):
-    """Формирует плоскую 2D-схему (X–Z) двух нитей с углом angle_between_deg в общем нижнем узле."""
+    """Формирует плоскую 2D-схему (X–Z) двух нитей с настраиваемыми опорами."""
     half_rad = np.deg2rad(0.5 * angle_between_deg)
     sin_a = float(np.sin(half_rad))
     cos_a = float(np.cos(half_rad))
@@ -30,8 +36,8 @@ def build_two_cables_2d_mesh(
             "Узел": len(nodes),
             "X, м": -s * sin_a,
             "Z, м": z_mid_m + s * cos_a,
-            "Опора X": is_sup,
-            "Опора Z": is_sup,
+            "Опора X": left_fix_x if is_sup else False,
+            "Опора Z": left_fix_z if is_sup else False,
         })
 
     mid_id = len(nodes)
@@ -39,8 +45,8 @@ def build_two_cables_2d_mesh(
         "Узел": mid_id,
         "X, м": 0.0,
         "Z, м": float(z_mid_m),
-        "Опора X": False,
-        "Опора Z": False,
+        "Опора X": mid_fix_x,
+        "Опора Z": mid_fix_z,
     })
 
     for j in range(1, n_seg_right + 1):
@@ -50,8 +56,8 @@ def build_two_cables_2d_mesh(
             "Узел": len(nodes),
             "X, м": s * sin_a,
             "Z, м": z_mid_m + s * cos_a,
-            "Опора X": is_sup,
-            "Опора Z": is_sup,
+            "Опора X": right_fix_x if is_sup else False,
+            "Опора Z": right_fix_z if is_sup else False,
         })
 
     coords = np.array([[n["X, м"], n["Z, м"]] for n in nodes], dtype=float)
@@ -279,21 +285,69 @@ with st.sidebar:
         q_self = A_cm2 * 7850.0 * 9.81 * 1e-7
         A_cm2_for_sigma = A_cm2
         st.caption(f"Расчётная жёсткость: EF = {EA_kn:.2f} кН, собственный вес q = {q_self:.6g} кН/м")
-
     tension_only = st.checkbox("Нити работают только на растяжение (N ≥ 0)", value=True)
 
-    st.header("3. Внешние нагрузки и шаги расчёта")
-    q_left = st.number_input("Нагрузка на левую нить q1, кН/м:", 0.0, 500.0, 5.0, 0.5)
-    q_right = st.number_input("Нагрузка на правую нить q2, кН/м:", 0.0, 500.0, 5.0, 0.5)
-    proj_horiz = st.checkbox("Нагрузка задана на горизонтальную проекцию", value=True)
+    st.header("3. Опоры (связи X и Z)")
+    sup_preset = {
+        "Шарнирно-неподвижная (X и Z)": (True, True),
+        "Подвижная по X (только Z)": (False, True),
+        "Подвижная по Z (только X)": (True, False),
+        "Свободный узел (без связей)": (False, False),
+    }
+    sup_keys = list(sup_preset.keys())
+    left_sup_lbl = st.selectbox("Левая опора:", sup_keys, index=0)
+    right_sup_lbl = st.selectbox("Правая опора:", sup_keys, index=0)
+    mid_sup_lbl = st.selectbox("Общий нижний узел:", sup_keys, index=3)
+    left_fix_x, left_fix_z = sup_preset[left_sup_lbl]
+    right_fix_x, right_fix_z = sup_preset[right_sup_lbl]
+    mid_fix_x, mid_fix_z = sup_preset[mid_sup_lbl]
+
+    st.header("4. Вариант нагрузки и шаги расчёта")
+    load_mode = st.radio(
+        "Вариант нагрузки:",
+        [
+            "Распределённая + собственный вес",
+            "Только распределённая",
+            "Только собственный вес",
+        ],
+        index=0,
+    )
+    use_dist = load_mode in ("Распределённая + собственный вес", "Только распределённая")
+    use_self = load_mode in ("Распределённая + собственный вес", "Только собственный вес")
+
+    if use_dist:
+        q_left = st.number_input("Нагрузка на левую нить q1, кН/м:", 0.0, 500.0, 5.0, 0.5)
+        q_right = st.number_input("Нагрузка на правую нить q2, кН/м:", 0.0, 500.0, 5.0, 0.5)
+        proj_horiz = st.checkbox("Нагрузка задана на горизонтальную проекцию", value=True)
+    else:
+        q_left = 0.0
+        q_right = 0.0
+        proj_horiz = True
+
     P_mid = st.number_input("Сосредоточенная сила в нижнем узле Pz, кН:", 0.0, 2000.0, 0.0, 1.0)
     n_steps = st.slider("Число шагов нагружения:", 5, 60, 20)
 
 nodes_df, elems_df, mid_id = build_two_cables_2d_mesh(
-    len_left, len_right, angle_between, z_mid, n_seg_left, n_seg_right, slack_ratio
+    len_left,
+    len_right,
+    angle_between,
+    z_mid,
+    n_seg_left,
+    n_seg_right,
+    slack_ratio,
+    left_fix_x=left_fix_x,
+    left_fix_z=left_fix_z,
+    right_fix_x=right_fix_x,
+    right_fix_z=right_fix_z,
+    mid_fix_x=mid_fix_x,
+    mid_fix_z=mid_fix_z,
 )
 F_ext_user = build_nodal_loads_2d(nodes_df, elems_df, q_left, q_right, P_mid, mid_id, proj_horiz)
-F_self = build_nodal_loads_2d(nodes_df, elems_df, q_self, q_self, 0.0, mid_id, proj_horizontal=False)
+F_self = (
+    build_nodal_loads_2d(nodes_df, elems_df, q_self, q_self, 0.0, mid_id, proj_horizontal=False)
+    if use_self
+    else np.zeros_like(F_ext_user)
+)
 F_total = F_ext_user + F_self
 
 U_vec, coords_def, elem_res, n_done, res_norm = solve_geom_nonlinear_2d(
@@ -338,12 +392,12 @@ fig_geom.add_trace(go.Scatter(
     line=dict(color="royalblue", width=3.5),
     marker=dict(size=5, color="darkblue"),
 ))
-sup_idx = [0, len(nodes_df) - 1]
+sup_idx = nodes_df.index[nodes_df["Опора X"] | nodes_df["Опора Z"]].tolist()
 fig_geom.add_trace(go.Scatter(
     x=X0[sup_idx, 0],
     y=X0[sup_idx, 1],
     mode="markers",
-    name="Опоры (X, Z)",
+    name="Опоры",
     marker=dict(symbol="triangle-up", size=14, color="crimson"),
 ))
 fig_geom.update_layout(
@@ -408,7 +462,7 @@ with col_w:
     st.plotly_chart(fig_w, use_container_width=True)
 
 st.caption(
-    f"Угол между нитями: {angle_between:.1f}°, EF = {EA_kn:.2f} кН. "
+    f"Угол между нитями: {angle_between:.1f}°, EF = {EA_kn:.2f} кН, режим нагрузки: {load_mode}. "
     f"Выполнено шагов: {n_done}/{n_steps}, норма невязки: {res_norm:.2e} кН. "
     "Закон материала: σ = E·ε (физически линейный)."
 )

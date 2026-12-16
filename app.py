@@ -7,23 +7,53 @@ import streamlit as st
 st.set_page_config(page_title="Геометрически нелинейный расчёт 2 нитей (2D)", layout="wide")
 st.title("Геометрически нелинейный расчёт двух нитей в 2D (X–Z)")
 
+ROPE_SORTAMENT = {
+    "Канат ЛК-Р Ø11.0 мм ГОСТ 2688-80 (A = 0.46 см²)": (0.46, 130000.0, 0.0044),
+    "Канат ЛК-Р Ø15.0 мм ГОСТ 2688-80 (A = 0.86 см²)": (0.86, 130000.0, 0.0082),
+    "Канат ЛК-Р Ø19.5 мм ГОСТ 2688-80 (A = 1.45 см²)": (1.45, 130000.0, 0.0138),
+    "Канат ЛК-Р Ø24.0 мм ГОСТ 2688-80 (A = 2.20 см²)": (2.20, 130000.0, 0.0210),
+    "Канат ЛК-РО Ø28.0 мм ГОСТ 7668-80 (A = 3.12 см²)": (3.12, 135000.0, 0.0298),
+    "Канат ЛК-РО Ø33.0 мм ГОСТ 7668-80 (A = 4.33 см²)": (4.33, 135000.0, 0.0414),
+    "Канат ЛК-РО Ø39.5 мм ГОСТ 7668-80 (A = 6.20 см²)": (6.20, 135000.0, 0.0593),
+    "Канат ТК Ø13.0 мм ГОСТ 3077-80 (A = 0.65 см²)": (0.65, 140000.0, 0.0061),
+    "Канат спиральный Ø21.0 мм ГОСТ 3063-80 (A = 2.65 см²)": (2.65, 160000.0, 0.0225),
+    "Канат спиральный Ø30.0 мм ГОСТ 3063-80 (A = 5.40 см²)": (5.40, 160000.0, 0.0458),
+}
+
+def load_rope_catalog():
+    """Собирает сортамент канатов (встроенный ГОСТ + записи из sortament_db.py при наличии)."""
+    catalog = dict(ROPE_SORTAMENT)
+    try:
+        from sortament_db import get_full_sortament
+
+        def _collect(prefix, obj):
+            if isinstance(obj, dict):
+                for k, v in obj.items():
+                    _collect(f"{prefix}: {k}" if prefix else str(k), v)
+            elif isinstance(obj, (list, tuple)) and len(obj) >= 1:
+                try:
+                    a_val = float(obj[0])
+                    if a_val > 0 and prefix not in catalog:
+                        q_est = a_val * 7850.0 * 9.81 * 1e-7
+                        catalog[prefix] = (a_val, 160000.0, q_est)
+                except (ValueError, TypeError):
+                    pass
+
+        _collect("", get_full_sortament())
+    except Exception:
+        pass
+    return catalog
 
 def build_two_cables_2d_mesh(
     len_left_m: float,
     len_right_m: float,
     angle_between_deg: float,
-    z_mid_m: float,
     n_seg_left: int,
     n_seg_right: int,
-    slack_ratio: float = 1.0,
-    left_fix_x: bool = True,
-    left_fix_z: bool = True,
-    right_fix_x: bool = True,
-    right_fix_z: bool = True,
-    mid_fix_x: bool = False,
-    mid_fix_z: bool = False,
+    left_dofs: dict,
+    right_dofs: dict,
 ):
-    """Формирует плоскую 2D-схему (X–Z) двух нитей с настраиваемыми опорами."""
+    """Формирует плоскую 2D-схему (X–Z) двух нитей с общим узлом в (0, 0) и 6 степенями свободы на опорах."""
     half_rad = np.deg2rad(0.5 * angle_between_deg)
     sin_a = float(np.sin(half_rad))
     cos_a = float(np.cos(half_rad))
@@ -35,18 +65,26 @@ def build_two_cables_2d_mesh(
         nodes.append({
             "Узел": len(nodes),
             "X, м": -s * sin_a,
-            "Z, м": z_mid_m + s * cos_a,
-            "Опора X": left_fix_x if is_sup else False,
-            "Опора Z": left_fix_z if is_sup else False,
+            "Z, м": s * cos_a,
+            "X": bool(left_dofs["X"]) if is_sup else False,
+            "Y": bool(left_dofs["Y"]) if is_sup else True,
+            "Z": bool(left_dofs["Z"]) if is_sup else False,
+            "UX": bool(left_dofs["UX"]) if is_sup else False,
+            "UY": bool(left_dofs["UY"]) if is_sup else False,
+            "UZ": bool(left_dofs["UZ"]) if is_sup else False,
         })
 
     mid_id = len(nodes)
     nodes.append({
         "Узел": mid_id,
         "X, м": 0.0,
-        "Z, м": float(z_mid_m),
-        "Опора X": mid_fix_x,
-        "Опора Z": mid_fix_z,
+        "Z, м": 0.0,
+        "X": False,
+        "Y": True,
+        "Z": False,
+        "UX": False,
+        "UY": False,
+        "UZ": False,
     })
 
     for j in range(1, n_seg_right + 1):
@@ -55,32 +93,37 @@ def build_two_cables_2d_mesh(
         nodes.append({
             "Узел": len(nodes),
             "X, м": s * sin_a,
-            "Z, м": z_mid_m + s * cos_a,
-            "Опора X": right_fix_x if is_sup else False,
-            "Опора Z": right_fix_z if is_sup else False,
+            "Z, м": s * cos_a,
+            "X": bool(right_dofs["X"]) if is_sup else False,
+            "Y": bool(right_dofs["Y"]) if is_sup else True,
+            "Z": bool(right_dofs["Z"]) if is_sup else False,
+            "UX": bool(right_dofs["UX"]) if is_sup else False,
+            "UY": bool(right_dofs["UY"]) if is_sup else False,
+            "UZ": bool(right_dofs["UZ"]) if is_sup else False,
         })
 
     coords = np.array([[n["X, м"], n["Z, м"]] for n in nodes], dtype=float)
     elems = []
     for idx in range(len(nodes) - 1):
         L_geom = float(np.linalg.norm(coords[idx + 1] - coords[idx]))
-        cable_name = "Левая нить" if idx < mid_id else "Правая нить"
+        cable_name = "Нить 1 (левая)" if idx < mid_id else "Нить 2 (правая)"
         elems.append({
             "Элемент": idx + 1,
             "Нить": cable_name,
             "Узел 1": idx,
             "Узел 2": idx + 1,
-            "L0, м": L_geom * slack_ratio,
+            "L0, м": L_geom,
         })
 
     return pd.DataFrame(nodes), pd.DataFrame(elems), mid_id
-
 
 def build_nodal_loads_2d(
     nodes_df: pd.DataFrame,
     elems_df: pd.DataFrame,
     q_left_kn_m: float,
     q_right_kn_m: float,
+    q_self_kn_m: float,
+    P_mid_x_kn: float,
     P_mid_z_kn: float,
     mid_id: int,
     proj_horizontal: bool = True,
@@ -93,18 +136,17 @@ def build_nodal_loads_2d(
     for _, er in elems_df.iterrows():
         u1 = int(er["Узел 1"])
         u2 = int(er["Узел 2"])
-        q_val = q_left_kn_m if er["Нить"] == "Левая нить" else q_right_kn_m
-        if proj_horizontal:
-            base_len = abs(coords[u2, 0] - coords[u1, 0])
-        else:
-            base_len = float(np.linalg.norm(coords[u2] - coords[u1]))
-        fz_el = -q_val * base_len
+        l_seg = float(np.linalg.norm(coords[u2] - coords[u1]))
+        base_len = abs(coords[u2, 0] - coords[u1, 0]) if proj_horizontal else l_seg
+        q_dist = q_left_kn_m if er["Нить"] == "Нить 1 (левая)" else q_right_kn_m
+
+        fz_el = -q_dist * base_len - q_self_kn_m * l_seg
         F[2 * u1 + 1] += 0.5 * fz_el
         F[2 * u2 + 1] += 0.5 * fz_el
 
+    F[2 * mid_id] += P_mid_x_kn
     F[2 * mid_id + 1] -= P_mid_z_kn
     return F
-
 
 def solve_geom_nonlinear_2d(
     nodes_df: pd.DataFrame,
@@ -124,9 +166,9 @@ def solve_geom_nonlinear_2d(
 
     fixed_dofs = set()
     for idx, r in nodes_df.iterrows():
-        if bool(r["Опора X"]):
+        if bool(r["X"]):
             fixed_dofs.add(2 * idx)
-        if bool(r["Опора Z"]):
+        if bool(r["Z"]):
             fixed_dofs.add(2 * idx + 1)
     free_dofs = [d for d in range(ndof) if d not in fixed_dofs]
 
@@ -222,133 +264,111 @@ def solve_geom_nonlinear_2d(
             "L0, м": round(L0, 4),
             "L деф., м": round(l_cur, 4),
             "ε = (L - L0)/L0": round(eps, 6),
-            "Усилие N, кН": round(N_kn, 3),
+            "Нормальное усилие N, кН": round(N_kn, 3),
             "Напряжение σ = E·ε, МПа": round(sigma_mpa, 2) if not np.isnan(sigma_mpa) else None,
         })
 
     return u, coords_def, pd.DataFrame(rows), converged_steps, last_res_norm
 
+rope_catalog = load_rope_catalog()
 
 with st.sidebar:
-    st.header("1. 2D-геометрия двух нитей")
-    angle_between = st.number_input("Угол между нитями в узле, град:", 20.0, 175.0, 90.0, 1.0)
-    len_left = st.number_input("Длина левой нити, м:", 1.0, 200.0, 12.0, 0.5)
-    len_right = st.number_input("Длина правой нити, м:", 1.0, 200.0, 12.0, 0.5)
-    z_mid = st.number_input("Отметка общего нижнего узла Z, м:", -50.0, 100.0, 0.0, 0.5)
-    n_seg_left = st.slider("Число участков левой нити:", 2, 40, 14)
-    n_seg_right = st.slider("Число участков правой нити:", 2, 40, 14)
-    slack_ratio = st.number_input("Коэф. начальной длины L0 / L_геом:", 0.950, 1.050, 1.000, 0.001, format="%.3f")
-
-    st.header("2. Способ задания жёсткости нити")
-    stiff_mode = st.radio(
-        "Способ задания сечения:",
-        ["Численное (как КЭ 310: EF, q)", "Сортамент (E и профиль / A)"],
-        index=0,
-    )
-
-    if stiff_mode == "Численное (как КЭ 310: EF, q)":
-        EA_kn = st.number_input("Продольная жёсткость EF, кН:", 1e-6, 1e9, 200.0, 10.0, format="%.4f")
-        q_self = st.number_input("Собственный вес нити q (вдоль длины), кН/м:", 0.0, 100.0, 1e-6, 1e-6, format="%.6g")
-        A_cm2_for_sigma = None
-    else:
-        E_mpa = st.number_input("Модуль упругости E, МПа:", 1000.0, 300000.0, 160000.0, 1000.0)
-        catalog_pairs = []
-        try:
-            from sortament_db import get_full_sortament
-
-            def _collect(prefix, obj):
-                if isinstance(obj, dict):
-                    for k, v in obj.items():
-                        _collect(f"{prefix}: {k}" if prefix else str(k), v)
-                elif isinstance(obj, (list, tuple)) and len(obj) >= 1:
-                    try:
-                        a_val = float(obj[0])
-                        if a_val > 0:
-                            catalog_pairs.append((prefix, a_val))
-                    except (ValueError, TypeError):
-                        pass
-
-            _collect("", get_full_sortament())
-        except Exception:
-            pass
-
-        if catalog_pairs:
-            prof_names = [p[0] for p in catalog_pairs]
-            prof_map = dict(catalog_pairs)
-            sel_prof = st.selectbox("Профиль из сортамента:", prof_names, index=0)
-            A_cm2 = float(prof_map[sel_prof])
-            st.caption(f"Площадь сечения по сортаменту: A = {A_cm2:.2f} см²")
-        else:
-            A_cm2 = st.number_input("Площадь сечения одной нити A, см²:", 0.1, 500.0, 5.0, 0.5)
-
-        EA_kn = (E_mpa * 1e3) * (A_cm2 * 1e-4)
-        q_self = A_cm2 * 7850.0 * 9.81 * 1e-7
-        A_cm2_for_sigma = A_cm2
-        st.caption(f"Расчётная жёсткость: EF = {EA_kn:.2f} кН, собственный вес q = {q_self:.6g} кН/м")
-    tension_only = st.checkbox("Нити работают только на растяжение (N ≥ 0)", value=True)
-
-    st.header("3. Опоры (связи X и Z)")
-    sup_preset = {
-        "Шарнирно-неподвижная (X и Z)": (True, True),
-        "Подвижная по X (только Z)": (False, True),
-        "Подвижная по Z (только X)": (True, False),
-        "Свободный узел (без связей)": (False, False),
+    st.header("1. Геометрия нитей")
+    len_left = st.number_input("Длина 1-й нити (левой), м:", 0.5, 200.0, 12.0, 0.5)
+    len_right = st.number_input("Длина 2-й нити (правой), м:", 0.5, 200.0, 12.0, 0.5)
+    angle_between = st.number_input("Угол между нитями в общем узле, град:", 20.0, 175.0, 90.0, 1.0)
+    n_seg_left = st.number_input("Количество участков 1-й нити:", 1, 60, 12, 1)
+    n_seg_right = st.number_input("Количество участков 2-й нити:", 1, 60, 12, 1)
+        st.header("2. Закрепление свободных концов (6 степеней свободы)")
+    dof_names = ("X", "Y", "Z", "UX", "UY", "UZ")
+    st.caption("Левый конец (нить 1):")
+    l_cols = st.columns(3)
+    left_dofs = {
+        d: l_cols[i % 3].checkbox(d, value=(d in ("X", "Y", "Z")), key=f"sup_l_{d}")
+        for i, d in enumerate(dof_names)
     }
-    sup_keys = list(sup_preset.keys())
-    left_sup_lbl = st.selectbox("Левая опора:", sup_keys, index=0)
-    right_sup_lbl = st.selectbox("Правая опора:", sup_keys, index=0)
-    mid_sup_lbl = st.selectbox("Общий нижний узел:", sup_keys, index=3)
-    left_fix_x, left_fix_z = sup_preset[left_sup_lbl]
-    right_fix_x, right_fix_z = sup_preset[right_sup_lbl]
-    mid_fix_x, mid_fix_z = sup_preset[mid_sup_lbl]
+    st.caption("Правый конец (нить 2):")
+    r_cols = st.columns(3)
+    right_dofs = {
+        d: r_cols[i % 3].checkbox(d, value=(d in ("X", "Y", "Z")), key=f"sup_r_{d}")
+        for i, d in enumerate(dof_names)
+    }
 
-    st.header("4. Вариант нагрузки и шаги расчёта")
-    load_mode = st.radio(
-        "Вариант нагрузки:",
-        [
-            "Распределённая + собственный вес",
-            "Только распределённая",
-            "Только собственный вес",
-        ],
+    st.header("3. Жёсткость нити")
+    stiff_mode = st.radio(
+        "Способ задания жёсткости:",
+        ["По сортаменту канатов / профилей", "Как в ЛИРА-САПР (EF, q)"],
         index=0,
     )
-    use_dist = load_mode in ("Распределённая + собственный вес", "Только распределённая")
-    use_self = load_mode in ("Распределённая + собственный вес", "Только собственный вес")
 
+    if stiff_mode == "По сортаменту канатов / профилей":
+        sel_rope = st.selectbox("Канат / профиль из сортамента:", list(rope_catalog.keys()), index=0)
+        A_def, E_def, q_def = rope_catalog[sel_rope]
+        A_cm2 = st.number_input("Площадь сечения A, см²:", 0.05, 500.0, float(A_def), 0.1)
+        E_mpa = st.number_input("Модуль упругости E, МПа:", 1000.0, 300000.0, float(E_def), 1000.0)
+        EA_kn = (E_mpa * 1e3) * (A_cm2 * 1e-4)
+        q_default_sw = float(q_def)
+        A_cm2_for_sigma = A_cm2
+        st.caption(f"Расчётная жёсткость: EF = {EA_kn:.2f} кН")
+    else:
+        EA_kn = st.number_input("Продольная жёсткость EF, кН:", 1e-6, 1e9, 20000.0, 100.0, format="%.4f")
+        q_default_sw = 0.0200
+        A_cm2_for_sigma = None
+
+    tension_only = st.checkbox("Нить работает только на растяжение (N ≥ 0)", value=True)
+
+    st.header("4. Нагрузки")
+    use_conc = st.checkbox("Сосредоточенная нагрузка в общем узле", value=True)
+    if use_conc:
+        P_mid_z = st.number_input("Сила вниз Pz в общем узле, кН:", -2000.0, 2000.0, 10.0, 1.0)
+        P_mid_x = st.number_input("Сила по горизонтали Px в общем узле, кН:", -2000.0, 2000.0, 0.0, 1.0)
+    else:
+        P_mid_z = 0.0
+        P_mid_x = 0.0
+
+    use_dist = st.checkbox("Распределённая нагрузка на стержни", value=True)
     if use_dist:
-        q_left = st.number_input("Нагрузка на левую нить q1, кН/м:", 0.0, 500.0, 5.0, 0.5)
-        q_right = st.number_input("Нагрузка на правую нить q2, кН/м:", 0.0, 500.0, 5.0, 0.5)
-        proj_horiz = st.checkbox("Нагрузка задана на горизонтальную проекцию", value=True)
+        q_left = st.number_input("Нагрузка на 1-ю нить q1, кН/м:", 0.0, 500.0, 2.0, 0.5)
+        q_right = st.number_input("Нагрузка на 2-ю нить q2, кН/м:", 0.0, 500.0, 2.0, 0.5)
+        proj_horiz = st.checkbox("Нагрузка на горизонтальную проекцию", value=True)
     else:
         q_left = 0.0
         q_right = 0.0
         proj_horiz = True
 
-    P_mid = st.number_input("Сосредоточенная сила в нижнем узле Pz, кН:", 0.0, 2000.0, 0.0, 1.0)
+    use_sw = st.checkbox("Учитывать собственный вес нити", value=True)
+    q_self_input = st.number_input(
+        "Собственный вес q_св (вдоль оси), кН/м:",
+        0.0,
+        100.0,
+        q_default_sw,
+        0.001,
+        format="%.5f",
+    )
+    q_self = q_self_input if use_sw else 0.0
+
     n_steps = st.slider("Число шагов нагружения:", 5, 60, 20)
 
 nodes_df, elems_df, mid_id = build_two_cables_2d_mesh(
     len_left,
     len_right,
     angle_between,
-    z_mid,
-    n_seg_left,
-    n_seg_right,
-    slack_ratio,
-    left_fix_x=left_fix_x,
-    left_fix_z=left_fix_z,
-    right_fix_x=right_fix_x,
-    right_fix_z=right_fix_z,
-    mid_fix_x=mid_fix_x,
-    mid_fix_z=mid_fix_z,
+    int(n_seg_left),
+    int(n_seg_right),
+    left_dofs,
+    right_dofs,
 )
-F_ext_user = build_nodal_loads_2d(nodes_df, elems_df, q_left, q_right, P_mid, mid_id, proj_horiz)
-F_self = (
-    build_nodal_loads_2d(nodes_df, elems_df, q_self, q_self, 0.0, mid_id, proj_horizontal=False)
-    if use_self
-    else np.zeros_like(F_ext_user)
+F_total = build_nodal_loads_2d(
+    nodes_df,
+    elems_df,
+    q_left,
+    q_right,
+    q_self,
+    P_mid_x,
+    P_mid_z,
+    mid_id,
+    proj_horiz,
 )
-F_total = F_ext_user + F_self
 
 U_vec, coords_def, elem_res, n_done, res_norm = solve_geom_nonlinear_2d(
     nodes_df,
@@ -365,15 +385,15 @@ uz_mm = disp_2d[:, 1] * 1000.0
 ux_mm = disp_2d[:, 0] * 1000.0
 X0 = nodes_df[["X, м", "Z, м"]].to_numpy(dtype=float)
 
-n_max_left = elem_res.loc[elem_res["Нить"] == "Левая нить", "Усилие N, кН"].max()
-n_max_right = elem_res.loc[elem_res["Нить"] == "Правая нить", "Усилие N, кН"].max()
+n_max_left = elem_res.loc[elem_res["Нить"] == "Нить 1 (левая)", "Нормальное усилие N, кН"].max()
+n_max_right = elem_res.loc[elem_res["Нить"] == "Нить 2 (правая)", "Нормальное усилие N, кН"].max()
 max_deflect_mm = float(np.min(uz_mm))
 
 m1, m2, m3, m4 = st.columns(4)
-m1.metric("Макс. N (левая нить)", f"{n_max_left:.2f} кН")
-m2.metric("Макс. N (правая нить)", f"{n_max_right:.2f} кН")
+m1.metric("Макс. N (нить 1)", f"{n_max_left:.2f} кН")
+m2.metric("Макс. N (нить 2)", f"{n_max_right:.2f} кН")
 m3.metric("Макс. прогиб uz", f"{max_deflect_mm:.1f} мм")
-m4.metric("Смещение нижнего узла (ux / uz)", f"{ux_mm[mid_id]:.1f} / {uz_mm[mid_id]:.1f} мм")
+m4.metric("Смещение общего узла (ux / uz)", f"{ux_mm[mid_id]:.1f} / {uz_mm[mid_id]:.1f} мм")
 
 fig_geom = go.Figure()
 fig_geom.add_trace(go.Scatter(
@@ -392,12 +412,12 @@ fig_geom.add_trace(go.Scatter(
     line=dict(color="royalblue", width=3.5),
     marker=dict(size=5, color="darkblue"),
 ))
-sup_idx = nodes_df.index[nodes_df["Опора X"] | nodes_df["Опора Z"]].tolist()
+sup_idx = [0, len(nodes_df) - 1]
 fig_geom.add_trace(go.Scatter(
     x=X0[sup_idx, 0],
     y=X0[sup_idx, 1],
     mode="markers",
-    name="Опоры",
+    name="Концы нитей",
     marker=dict(symbol="triangle-up", size=14, color="crimson"),
 ))
 fig_geom.update_layout(
@@ -417,7 +437,7 @@ with col_n:
     for _, er in elem_res.iterrows():
         i1 = int(er["Узел 1"])
         i2 = int(er["Узел 2"])
-        n_val = float(er["Усилие N, кН"])
+        n_val = float(er["Нормальное усилие N, кН"])
         x1, x2 = float(X0[i1, 0]), float(X0[i2, 0])
         fig_n.add_trace(go.Scatter(
             x=[x1, x1, x2, x2],
@@ -430,7 +450,7 @@ with col_n:
             showlegend=False,
         ))
     fig_n.update_layout(
-        title="Эпюра продольных усилий N, кН",
+        title="Эпюра нормальных усилий N, кН",
         xaxis=dict(title="X, м", showgrid=True),
         yaxis=dict(title="N, кН", showgrid=True, zeroline=True),
         height=340,
@@ -452,7 +472,7 @@ with col_w:
         name="Прогиб uz, мм",
     ))
     fig_w.update_layout(
-        title="Эпюра вертикальных прогибов uz, мм",
+        title="Эпюра прогибов uz, мм",
         xaxis=dict(title="X, м", showgrid=True),
         yaxis=dict(title="uz, мм", showgrid=True, zeroline=True),
         height=340,
@@ -461,10 +481,12 @@ with col_w:
     )
     st.plotly_chart(fig_w, use_container_width=True)
 
+left_flags = ", ".join(d for d in dof_names if left_dofs[d]) or "нет"
+right_flags = ", ".join(d for d in dof_names if right_dofs[d]) or "нет"
 st.caption(
-    f"Угол между нитями: {angle_between:.1f}°, EF = {EA_kn:.2f} кН, режим нагрузки: {load_mode}. "
-    f"Выполнено шагов: {n_done}/{n_steps}, норма невязки: {res_norm:.2e} кН. "
-    "Закон материала: σ = E·ε (физически линейный)."
+    f"Связи — левый конец: [{left_flags}], правый конец: [{right_flags}]. "
+    f"EF = {EA_kn:.2f} кН, шагов: {n_done}/{n_steps}, невязка: {res_norm:.2e} кН. "
+    "Материал физически линейный (σ = E·ε)."
 )
 
 node_table = pd.DataFrame({
@@ -475,9 +497,13 @@ node_table = pd.DataFrame({
     "uz, мм": uz_mm.round(2),
     "X деф., м": coords_def[:, 0].round(4),
     "Z деф., м": coords_def[:, 1].round(4),
+    "Связи": [
+        ", ".join(d for d in dof_names if bool(r[d])) or "—"
+        for _, r in nodes_df.iterrows()
+    ],
 })
 
-t1, t2 = st.tabs(["Усилия и напряжения в участках нитей", "Перемещения узлов"])
+t1, t2 = st.tabs(["Нормальные усилия и напряжения", "Перемещения узлов и связи"])
 with t1:
     st.dataframe(elem_res, use_container_width=True, hide_index=True)
 with t2:
@@ -490,7 +516,7 @@ with pd.ExcelWriter(buf, engine="openpyxl") as writer:
 st.download_button(
     "Скачать результаты (.xlsx)",
     data=buf.getvalue(),
-    file_name="two_cables_2d_epures.xlsx",
+    file_name="two_cables_2d_lira_epures.xlsx",
     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 )
 

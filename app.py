@@ -4,7 +4,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-st.set_page_config(page_title="Геометрически нелинейный расчёт 2 нитей (3D, 90°)", layout="wide")
+st.set_page_config(page_title="Геометрически нелинейный расчёт 2 нитей (3D, КЭ 310)", layout="wide")
 st.title("Геометрически нелинейный расчёт двух нитей под углом 90° (физически линейный материал)")
 
 
@@ -131,14 +131,14 @@ def solve_geom_nonlinear_3d(
     nodes_df: pd.DataFrame,
     elems_df: pd.DataFrame,
     F_total: np.ndarray,
-    E_mpa: float,
-    A_cm2: float,
+    EA_kn: float,
+    A_cm2_for_sigma=None,
     tension_only: bool = True,
     n_load_steps: int = 20,
     max_iter: int = 80,
     tol: float = 1e-7,
 ):
-    """3D геометрически нелинейный расчёт методом Ньютона — Рафсона при E = const."""
+    """3D геометрически нелинейный расчёт методом Ньютона — Рафсона при EF = const."""
     n_nodes = len(nodes_df)
     ndof = 3 * n_nodes
     X0 = nodes_df[["X, м", "Y, м", "Z, м"]].to_numpy(dtype=float)
@@ -153,7 +153,6 @@ def solve_geom_nonlinear_3d(
             fixed_dofs.add(3 * idx + 2)
     free_dofs = [d for d in range(ndof) if d not in fixed_dofs]
 
-    EA_kn = (E_mpa * 1e3) * (A_cm2 * 1e-4)
     u = np.zeros(ndof, dtype=float)
     I3 = np.eye(3)
 
@@ -232,7 +231,11 @@ def solve_geom_nonlinear_3d(
         N_kn = EA_kn * eps
         if tension_only and N_kn < 0.0:
             N_kn = 0.0
-        sigma_mpa = (N_kn * 10.0) / A_cm2
+        sigma_mpa = (
+            (N_kn * 10.0) / A_cm2_for_sigma
+            if (A_cm2_for_sigma is not None and A_cm2_for_sigma > 0)
+            else np.nan
+        )
         rows.append({
             "Элемент": int(er["Элемент"]),
             "Нить": er["Нить"],
@@ -242,7 +245,7 @@ def solve_geom_nonlinear_3d(
             "L деф., м": round(l_cur, 4),
             "ε = (L - L0)/L0": round(eps, 6),
             "Усилие N, кН": round(N_kn, 3),
-            "Напряжение σ = E·ε, МПа": round(sigma_mpa, 2),
+            "Напряжение σ = E·ε, МПа": round(sigma_mpa, 2) if not np.isnan(sigma_mpa) else None,
         })
 
     return u, coords_def, pd.DataFrame(rows), converged_steps, last_res_norm
@@ -260,12 +263,70 @@ with st.sidebar:
     n_seg_2 = st.slider("Число участков нити 2:", 2, 40, 18)
     slack_ratio = st.number_input("Коэф. начальной длины L0 / L_геом:", 0.950, 1.050, 1.000, 0.001, format="%.3f")
 
-    st.header("2. Линейно-упругий материал (E = const)")
-    E_mpa = st.number_input("Модуль упругости E, МПа:", 1000.0, 300000.0, 160000.0, 1000.0)
-    A_cm2 = st.number_input("Площадь сечения одной нити A, см²:", 0.1, 500.0, 5.0, 0.5)
+    st.header("2. Способ задания жёсткости нити")
+    stiff_mode = st.radio(
+        "Способ задания сечения:",
+        ["Численное (как КЭ 310: EF, q)", "Сортамент (E и профиль / A)"],
+        index=0,
+    )
+
+    if stiff_mode == "Численное (как КЭ 310: EF, q)":
+        EA_kn = st.number_input(
+            "Продольная жёсткость EF, кН:",
+            min_value=1e-6,
+            max_value=1e9,
+            value=200.0,
+            step=10.0,
+            format="%.4f",
+        )
+        q_self = st.number_input(
+            "Собственный вес нити q (вдоль длины), кН/м:",
+            min_value=0.0,
+            max_value=100.0,
+            value=1e-6,
+            step=1e-6,
+            format="%.6g",
+        )
+        A_cm2_for_sigma = None
+    else:
+        E_mpa = st.number_input("Модуль упругости E, МПа:", 1000.0, 300000.0, 160000.0, 1000.0)
+        catalog_pairs = []
+        try:
+            from sortament_db import get_full_sortament
+
+            def _collect(prefix, obj):
+                if isinstance(obj, dict):
+                    for k, v in obj.items():
+                        _collect(f"{prefix}: {k}" if prefix else str(k), v)
+                elif isinstance(obj, (list, tuple)) and len(obj) >= 1:
+                    try:
+                        a_val = float(obj[0])
+                        if a_val > 0:
+                            catalog_pairs.append((prefix, a_val))
+                    except (ValueError, TypeError):
+                        pass
+
+            _collect("", get_full_sortament())
+        except Exception:
+            pass
+
+        if catalog_pairs:
+            prof_names = [p[0] for p in catalog_pairs]
+            prof_map = dict(catalog_pairs)
+            sel_prof = st.selectbox("Профиль из сортамента:", prof_names, index=0)
+            A_cm2 = float(prof_map[sel_prof])
+            st.caption(f"Площадь сечения по сортаменту: A = {A_cm2:.2f} см²")
+        else:
+            A_cm2 = st.number_input("Площадь сечения одной нити A, см²:", 0.1, 500.0, 5.0, 0.5)
+
+        EA_kn = (E_mpa * 1e3) * (A_cm2 * 1e-4)
+        q_self = A_cm2 * 7850.0 * 9.81 * 1e-7
+        A_cm2_for_sigma = A_cm2
+        st.caption(f"Расчётная жёсткость: EF = {EA_kn:.2f} кН, собственный вес q = {q_self:.6g} кН/м")
+
     tension_only = st.checkbox("Нити работают только на растяжение (N ≥ 0)", value=True)
 
-    st.header("3. Нагрузки и шаги расчёта")
+    st.header("3. Внешние нагрузки и шаги расчёта")
     q_1 = st.number_input("Нагрузка на нить 1, кН/м:", 0.0, 500.0, 5.0, 0.5)
     q_2 = st.number_input("Нагрузка на нить 2, кН/м:", 0.0, 500.0, 5.0, 0.5)
     proj_horiz = st.checkbox("Нагрузка задана на горизонтальную проекцию", value=True)
@@ -275,20 +336,29 @@ with st.sidebar:
 nodes_df, elems_df = build_two_cables_3d_mesh(
     len_1, len_2, z_mid, slope_1, slope_2, plan_angle, n_seg_1, n_seg_2, slack_ratio
 )
-F_total = build_nodal_loads_3d(nodes_df, elems_df, q_1, q_2, P_mid, proj_horiz)
+F_ext_user = build_nodal_loads_3d(nodes_df, elems_df, q_1, q_2, P_mid, proj_horiz)
+F_self = build_nodal_loads_3d(nodes_df, elems_df, q_self, q_self, 0.0, proj_horizontal=False)
+F_total = F_ext_user + F_self
+
 U_vec, coords_def, elem_res, n_done, res_norm = solve_geom_nonlinear_3d(
-    nodes_df, elems_df, F_total, E_mpa, A_cm2, tension_only=tension_only, n_load_steps=n_steps
+    nodes_df,
+    elems_df,
+    F_total,
+    EA_kn=EA_kn,
+    A_cm2_for_sigma=A_cm2_for_sigma,
+    tension_only=tension_only,
+    n_load_steps=n_steps,
 )
 
 disp_3d = U_vec.reshape((-1, 3))
 n_max_1 = elem_res.loc[elem_res["Нить"] == "Нить 1", "Усилие N, кН"].max()
 n_max_2 = elem_res.loc[elem_res["Нить"] == "Нить 2", "Усилие N, кН"].max()
-sig_max = elem_res["Напряжение σ = E·ε, МПа"].max()
+sig_val = elem_res["Напряжение σ = E·ε, МПа"].dropna()
 
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("Макс. N (нить 1)", f"{n_max_1:.2f} кН")
 m2.metric("Макс. N (нить 2)", f"{n_max_2:.2f} кН")
-m3.metric("Макс. напряжение σ", f"{sig_max:.1f} МПа")
+m3.metric("Макс. напряжение σ", f"{sig_val.max():.1f} МПа" if not sig_val.empty else "— (задано EF)")
 m4.metric(
     "Смещение узла 0 (ux / uy / uz)",
     f"{disp_3d[0, 0] * 1000.0:.1f} / {disp_3d[0, 1] * 1000.0:.1f} / {disp_3d[0, 2] * 1000.0:.1f} мм",
@@ -334,8 +404,9 @@ fig.update_layout(
 )
 st.plotly_chart(fig, use_container_width=True)
 st.caption(
-    f"Угол между нитями в плане: {plan_angle:.1f}°. Выполнено шагов: {n_done}/{n_steps}, "
-    f"норма невязки: {res_norm:.2e} кН. Закон материала: σ = E·ε (физически линейный)."
+    f"Угол между нитями в плане: {plan_angle:.1f}°, EF = {EA_kn:.2f} кН. "
+    f"Выполнено шагов: {n_done}/{n_steps}, норма невязки: {res_norm:.2e} кН. "
+    "Закон материала: σ = E·ε (физически линейный)."
 )
 
 node_table = pd.DataFrame({
@@ -361,6 +432,8 @@ with pd.ExcelWriter(buf, engine="openpyxl") as writer:
 st.download_button(
     "Скачать результаты (.xlsx)",
     data=buf.getvalue(),
-    file_name="two_cables_3d_90deg.xlsx",
+    file_name="two_cables_3d_ke310.xlsx",
     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 )
+
+

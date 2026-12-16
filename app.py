@@ -434,20 +434,24 @@ col_n, col_w = st.columns(2)
 
 with col_n:
     fig_n = go.Figure()
+    xs_n = []
+    ys_n = []
     for _, er in elem_res.iterrows():
         i1 = int(er["Узел 1"])
         i2 = int(er["Узел 2"])
         n_val = float(er["Нормальное усилие N, кН"])
         x1, x2 = float(X0[i1, 0]), float(X0[i2, 0])
+        xs_n.extend([x1, x2])
+        ys_n.extend([n_val, n_val])
+
+    if xs_n:
         fig_n.add_trace(go.Scatter(
-            x=[x1, x1, x2, x2],
-            y=[0.0, n_val, n_val, 0.0],
+            x=[xs_n[0]] + xs_n + [xs_n[-1]],
+            y=[0.0] + ys_n + [0.0],
             fill="toself",
             fillcolor="rgba(46, 139, 87, 0.28)",
-            line=dict(color="seagreen", width=2),
-            hovertext=f"Эл. {int(er['Элемент'])} ({er['Нить']}): N = {n_val:.2f} кН",
-            hoverinfo="text",
-            showlegend=False,
+            line=dict(color="seagreen", width=2.5),
+            name="N, кН",
         ))
     fig_n.update_layout(
         title="Эпюра нормальных усилий N, кН",
@@ -458,6 +462,7 @@ with col_n:
         margin=dict(l=20, r=20, t=40, b=20),
     )
     st.plotly_chart(fig_n, use_container_width=True)
+
 
 with col_w:
     fig_w = go.Figure()
